@@ -135,16 +135,21 @@ def url_host(url):
     return m.group(1) if m else (url or "source")
 
 
-def build_payload(data, window_hours):
+def build_messages(data, window_hours):
+    """回傳一串 Discord 訊息（payload），一個領域一則，避免超過單則 6000 字元上限。"""
     today = datetime.now(timezone.utc).astimezone(
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     total = sum(len(v[0]) for v in data.values())
     header = f"📡 **技術雷達** · {today}（台北）· 過去 {window_hours} 小時 · 共 {total} 則"
-    embeds = []
+
+    if total == 0:
+        return [{"content": header + "\n今日無新項目。"}]
+
+    msgs = [{"content": header}]
     for domain, (items, n) in data.items():
-        color, icon = DOMAIN_STYLE.get(domain, (DEFAULT_COLOR, "•"))
         if not items:
             continue
+        color, icon = DOMAIN_STYLE.get(domain, (DEFAULT_COLOR, "•"))
         lines = []
         for it in items:
             tagtxt = "".join(f" `{t}`" for t in it["tags"])
@@ -154,21 +159,21 @@ def build_payload(data, window_hours):
             summ_line = f"\n　{summ}" if summ else ""
             lines.append(f"• [{title}]({it['link']}){summ_line}\n　_{it['source']} · {tm}_{tagtxt}")
         desc = "\n".join(lines)
-        if len(desc) > 4000:
+        if len(desc) > 4000:                       # Discord 單一 embed description 上限 4096
             desc = desc[:4000].rsplit("\n", 1)[0] + "\n…"
         more = f"（另有 {n - len(items)} 則未列）" if n > len(items) else ""
-        embeds.append({
+        msgs.append({"embeds": [{
             "title": f"{icon} {domain}（{n}）{more}",
             "description": desc,
             "color": color,
-        })
-    if not embeds:
-        return {"content": header + "\n今日無新項目。"}
-    return {"content": header, "embeds": embeds[:10]}
+        }]})
+    return msgs
 
 
 def push_discord(payload, webhook):
     r = requests.post(webhook, json=payload, timeout=25)
+    if r.status_code >= 400:
+        log(f"  ! Discord {r.status_code}：{r.text[:300]}")
     r.raise_for_status()
     return r.status_code
 
@@ -260,23 +265,38 @@ def main():
         log(f"  {domain}: {len(items)}/{n} 則")
 
     attach_summaries(data)
-    payload = build_payload(data, window)
+    messages = build_messages(data, window)
 
     if args.dry_run:
         import json
-        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        for m in messages:
+            print(json.dumps(m, ensure_ascii=False, indent=2))
         return 0
 
     webhook = os.environ.get("DISCORD_WEBHOOK")
     if not webhook:
         log("✘ 缺少 DISCORD_WEBHOOK 環境變數（或用 --dry-run）")
         return 2
-    code = push_discord(payload, webhook)
-    log(f"✔ 已推送到 Discord（HTTP {code}）")
-    oc = push_openclaw(payload)
-    if oc:
-        log(f"✔ 已推送到 Openclaw（HTTP {oc}）")
-    return 0
+
+    sent = failed = 0
+    for m in messages:
+        try:
+            push_discord(m, webhook)
+            sent += 1
+            time.sleep(0.5)                 # 保守避開 webhook 速率限制
+        except Exception as e:
+            failed += 1
+            log(f"  ! 單則推送失敗：{e}")
+    log(f"✔ Discord 推送 {sent}/{len(messages)} 則" + (f"（{failed} 則失敗）" if failed else ""))
+
+    if os.environ.get("OPENCLAW_WEBHOOK"):
+        for m in messages:
+            try:
+                push_openclaw(m)
+            except Exception as e:
+                log(f"  ! Openclaw 推送失敗：{e}")
+
+    return 2 if sent == 0 else 0
 
 
 if __name__ == "__main__":
