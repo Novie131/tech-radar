@@ -150,7 +150,9 @@ def build_payload(data, window_hours):
             tagtxt = "".join(f" `{t}`" for t in it["tags"])
             tm = it["when"].astimezone(timezone(timedelta(hours=8))).strftime("%m/%d %H:%M")
             title = it["title"].replace("[", "(").replace("]", ")")
-            lines.append(f"• [{title}]({it['link']})\n　_{it['source']} · {tm}_{tagtxt}")
+            summ = (it.get("display_summary") or "").strip()
+            summ_line = f"\n　{summ}" if summ else ""
+            lines.append(f"• [{title}]({it['link']}){summ_line}\n　_{it['source']} · {tm}_{tagtxt}")
         desc = "\n".join(lines)
         if len(desc) > 4000:
             desc = desc[:4000].rsplit("\n", 1)[0] + "\n…"
@@ -181,6 +183,63 @@ def push_openclaw(payload):
     return r.status_code
 
 
+ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
+DEFAULT_MODEL = "claude-haiku-5-5"
+
+
+def summarize_items(items, api_key, model):
+    """一次呼叫 Claude 幫所有要顯示的項目各寫一句技術摘要。
+    回傳 {index: 摘要}；任何失敗回傳 None，讓呼叫端退回 RSS 描述。"""
+    if not items:
+        return {}
+    listing = "\n".join(
+        f"{i+1}. {it['title']}" + (f" —— {it['summary']}" if it.get("summary") else "")
+        for i, it in enumerate(items))
+    prompt = (
+        "你是技術新聞編輯。下面有多則新聞，請為每一則寫一句繁體中文技術摘要，"
+        "說明它在講什麼技術、重點是什麼，讓讀者不用點進去也大致知道內容。每則 40 字以內。"
+        "只輸出「編號. 摘要」，一行一則，不要任何多餘的話。\n\n" + listing)
+    body = {
+        "model": model,
+        "max_tokens": min(4096, 80 * len(items) + 200),
+        "messages": [{"role": "user", "content": prompt}],
+    }
+    headers = {
+        "x-api-key": api_key,
+        "anthropic-version": "2023-06-01",
+        "content-type": "application/json",
+    }
+    try:
+        r = requests.post(ANTHROPIC_URL, json=body, headers=headers, timeout=60)
+        r.raise_for_status()
+        text = "".join(b.get("text", "") for b in r.json().get("content", []))
+    except Exception as e:
+        log(f"  ! Claude 摘要失敗，退回 RSS 描述：{e}")
+        return None
+    out = {}
+    for line in text.splitlines():
+        m = re.match(r"\s*(\d+)\s*[.)):：、]\s*(.+)", line)
+        if m:
+            idx = int(m.group(1)) - 1
+            if 0 <= idx < len(items):
+                out[idx] = m.group(2).strip()
+    return out or None
+
+
+def attach_summaries(data):
+    """替要顯示的每則補上 display_summary：有 API key 用 Claude，否則用 RSS 描述。"""
+    items = [it for (its, _n) in data.values() for it in its]
+    if not items:
+        return
+    key = os.environ.get("ANTHROPIC_API_KEY")
+    model = os.environ.get("ANTHROPIC_MODEL") or DEFAULT_MODEL
+    ai = summarize_items(items, key, model) if key else None
+    if key and ai:
+        log(f"  ✔ Claude（{model}）摘要 {len(ai)}/{len(items)} 則")
+    for i, it in enumerate(items):
+        it["display_summary"] = (ai or {}).get(i) or it.get("summary") or ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只印出會送的內容，不真的發")
@@ -200,6 +259,7 @@ def main():
     for domain, (items, n) in data.items():
         log(f"  {domain}: {len(items)}/{n} 則")
 
+    attach_summaries(data)
     payload = build_payload(data, window)
 
     if args.dry_run:
