@@ -239,16 +239,20 @@ def summarize_items(items, api_key, model, base_url):
         "Authorization": f"Bearer {api_key}",
         "content-type": "application/json",
     }
-    try:
-        r = requests.post(base_url.rstrip("/") + "/chat/completions",
-                          json=body, headers=headers, timeout=60)
-        if r.status_code >= 400:
-            log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
-        r.raise_for_status()
-        text = r.json()["choices"][0]["message"]["content"]
-    except Exception as e:
-        log(f"  ! LLM 摘要失敗，退回 RSS 描述：{e}")
-        return None
+    url = base_url.rstrip("/") + "/chat/completions"
+    text = None
+    for attempt in range(2):                      # 逾時等暫時性問題，重試一次
+        try:
+            r = requests.post(url, json=body, headers=headers, timeout=90)
+            if r.status_code >= 400:
+                log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
+            r.raise_for_status()
+            text = r.json()["choices"][0]["message"]["content"]
+            break
+        except Exception as e:
+            if attempt == 1:
+                log(f"  ! LLM 摘要失敗，退回 RSS 描述：{e}")
+                return None
     out = {}
     for line in text.splitlines():
         m = re.match(r"\s*(\d+)\s*[.)):：、]\s*(.+)", line)
@@ -267,11 +271,20 @@ def attach_summaries(data):
     key = os.environ.get("LLM_API_KEY")
     model = os.environ.get("LLM_MODEL") or DEFAULT_MODEL
     base = os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL
-    ai = summarize_items(items, key, model, base) if key else None
-    if key and ai:
-        log(f"  ✔ LLM 摘要 {len(ai)}/{len(items)} 則（{model}）")
+    batch = int(os.environ.get("LLM_BATCH") or 8)   # 分批，避免一次太多拖到逾時
+    ai = {}
+    if key:
+        done = 0
+        for start in range(0, len(items), batch):
+            res = summarize_items(items[start:start + batch], key, model, base)
+            if res:
+                for li, s in res.items():
+                    ai[start + li] = s
+                done += len(res)
+        if done:
+            log(f"  ✔ LLM 摘要 {done}/{len(items)} 則（{model}）")
     for i, it in enumerate(items):
-        s = ((ai or {}).get(i) or it.get("summary") or "").strip()
+        s = (ai.get(i) or it.get("summary") or "").strip()
         it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
 
 
