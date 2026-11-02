@@ -1,0 +1,23 @@
+# 每日技術情報來源。依領域分組，每個來源一個 RSS/Atom feed。
+# 要加來源：在對應領域底下加一行 - name/url 即可。要加新領域：加一個頂層鍵。
+資安:
+  - name: The Hacker News
+    url: https://feeds.feedburner.com/TheHackersNews
+  - name: BleepingComputer
+    url: https://www.bleepingcomputer.com/feed/
+  - name: CISA Advisories
+    url: https://www.cisa.gov/cybersecurity-advisories/all.xml
+AI:
+  - name: arXiv cs.AI
+    url: https://rss.arxiv.org/rss/cs.AI
+  - name: arXiv cs.CL
+    url: https://rss.arxiv.org/rss/cs.CL
+  - name: Hugging Face Blog
+    url: https://huggingface.co/blog/feed.xml
+GPU:
+  - name: NVIDIA Blog
+    url: https://blogs.nvidia.com/feed/
+  - name: Phoronix
+    url: https://www.phoronix.com/rss.php
+  - name: Tom's Hardware
+    url: https://www.tomshardware.com/feeds/all

@@ -1,0 +1,223 @@
+#!/usr/bin/env python3
+"""每日技術情報雷達：抓過去 N 小時的資安／AI／GPU 新資訊，分類後推到 Discord。
+
+設計：
+- 零 LLM、零 API key：分類用「來源即領域」，摘要用 RSS 本身的標題與描述。
+- 跑在 GitHub Actions（或任何有網路的地方）；Discord webhook 從環境變數讀，不進程式碼。
+- 冷卻期天然零成本：只有排程那一刻跑，其餘時間不執行。
+
+環境變數：
+- DISCORD_WEBHOOK   Discord 頻道 webhook URL（必要，除非 --dry-run）
+- WINDOW_HOURS      回看幾小時（預設 24）
+- MAX_PER_DOMAIN    每個領域最多幾則（預設 12）
+- SOURCES_FILE      來源檔（預設 sources.yml）
+
+用法：
+  python radar.py            # 抓並推送（讀 DISCORD_WEBHOOK）
+  python radar.py --dry-run  # 只印出會送的內容，不真的發
+"""
+import argparse
+import html
+import os
+import re
+import sys
+import time
+from datetime import datetime, timezone, timedelta
+
+import feedparser
+import requests
+import yaml
+
+UA = "Mozilla/5.0 (compatible; tech-radar/1.0; +https://github.com/)"
+
+# 每個領域的顏色（Discord embed 用）與圖示
+DOMAIN_STYLE = {
+    "資安": (0xE03131, "🛡️"),
+    "AI": (0x4263EB, "🤖"),
+    "GPU": (0x2F9E44, "🎮"),
+}
+DEFAULT_COLOR = 0x868E96
+
+# 跨領域關鍵字：某則標題命中別的領域關鍵字時，加一個標籤（不改主領域）
+KEYWORDS = {
+    "資安": ["cve", "vulnerab", "ransomware", "exploit", "breach", "malware",
+             "zero-day", "0-day", "phishing", "backdoor", "漏洞", "資安", "勒索", "外洩"],
+    "AI": ["llm", "gpt", "transformer", "diffusion", "neural", "model", "agent",
+           "機器學習", "生成式", "模型", "大模型"],
+    "GPU": ["gpu", "cuda", "nvidia", "amd", "radeon", "geforce", "rtx", "rocm",
+            "driver", "顯卡", "算力", "tensor core"],
+}
+
+
+def log(*a):
+    print(*a, file=sys.stderr)
+
+
+def clean_text(s, limit=180):
+    if not s:
+        return ""
+    s = re.sub(r"<[^>]+>", "", s)          # 去 HTML 標籤
+    s = html.unescape(s)
+    s = re.sub(r"\s+", " ", s).strip()
+    if len(s) > limit:
+        s = s[:limit].rstrip() + "…"
+    return s
+
+
+def entry_time(e):
+    for key in ("published_parsed", "updated_parsed"):
+        t = getattr(e, key, None)
+        if t:
+            return datetime.fromtimestamp(time.mktime(t), tz=timezone.utc)
+    return None
+
+
+def norm_key(title, link):
+    base = (link or "").split("?")[0].rstrip("/").lower()
+    return base or re.sub(r"\s+", " ", (title or "").strip().lower())
+
+
+def extra_tags(title, primary):
+    low = (title or "").lower()
+    tags = [d for d, kws in KEYWORDS.items()
+            if d != primary and any(k in low for k in kws)]
+    return tags
+
+
+def fetch(url):
+    """抓 feed；失敗回傳 None（不讓單一來源壞掉整批）。"""
+    try:
+        r = requests.get(url, timeout=25, headers={"User-Agent": UA})
+        r.raise_for_status()
+        return feedparser.parse(r.content)
+    except Exception as e:
+        log(f"  ! 抓取失敗 {url}: {e}")
+        return None
+
+
+def collect(sources, cutoff, max_per_domain):
+    result = {}
+    seen = set()
+    for domain, feeds in sources.items():
+        items = []
+        for feed in feeds or []:
+            name, url = feed.get("name", url_host(feed.get("url"))), feed.get("url")
+            if not url:
+                continue
+            d = fetch(url)
+            if not d:
+                continue
+            for e in d.entries:
+                when = entry_time(e)
+                if when is None or when < cutoff:
+                    continue
+                title = clean_text(getattr(e, "title", ""), 200)
+                link = getattr(e, "link", "")
+                key = norm_key(title, link)
+                if not title or key in seen:
+                    continue
+                seen.add(key)
+                items.append({
+                    "title": title,
+                    "link": link,
+                    "source": name,
+                    "when": when,
+                    "summary": clean_text(getattr(e, "summary", ""), 160),
+                    "tags": extra_tags(title, domain),
+                })
+        items.sort(key=lambda x: x["when"], reverse=True)
+        result[domain] = items[:max_per_domain], len(items)
+    return result
+
+
+def url_host(url):
+    m = re.search(r"https?://([^/]+)", url or "")
+    return m.group(1) if m else (url or "source")
+
+
+def build_payload(data, window_hours):
+    today = datetime.now(timezone.utc).astimezone(
+        timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+    total = sum(len(v[0]) for v in data.values())
+    header = f"📡 **技術雷達** · {today}（台北）· 過去 {window_hours} 小時 · 共 {total} 則"
+    embeds = []
+    for domain, (items, n) in data.items():
+        color, icon = DOMAIN_STYLE.get(domain, (DEFAULT_COLOR, "•"))
+        if not items:
+            continue
+        lines = []
+        for it in items:
+            tagtxt = "".join(f" `{t}`" for t in it["tags"])
+            tm = it["when"].astimezone(timezone(timedelta(hours=8))).strftime("%m/%d %H:%M")
+            title = it["title"].replace("[", "(").replace("]", ")")
+            lines.append(f"• [{title}]({it['link']})\n　_{it['source']} · {tm}_{tagtxt}")
+        desc = "\n".join(lines)
+        if len(desc) > 4000:
+            desc = desc[:4000].rsplit("\n", 1)[0] + "\n…"
+        more = f"（另有 {n - len(items)} 則未列）" if n > len(items) else ""
+        embeds.append({
+            "title": f"{icon} {domain}（{n}）{more}",
+            "description": desc,
+            "color": color,
+        })
+    if not embeds:
+        return {"content": header + "\n今日無新項目。"}
+    return {"content": header, "embeds": embeds[:10]}
+
+
+def push_discord(payload, webhook):
+    r = requests.post(webhook, json=payload, timeout=25)
+    r.raise_for_status()
+    return r.status_code
+
+
+def push_openclaw(payload):
+    """第二個推送目標（Openclaw / 地端）佔位：之後接你的地端服務／模型。"""
+    url = os.environ.get("OPENCLAW_WEBHOOK")
+    if not url:
+        return None
+    r = requests.post(url, json=payload, timeout=25)
+    r.raise_for_status()
+    return r.status_code
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--dry-run", action="store_true", help="只印出會送的內容，不真的發")
+    args = ap.parse_args()
+
+    window = int(os.environ.get("WINDOW_HOURS") or 24)
+    max_per = int(os.environ.get("MAX_PER_DOMAIN") or 12)
+    sources_file = os.environ.get("SOURCES_FILE") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "sources.yml")
+
+    with open(sources_file, encoding="utf-8") as f:
+        sources = yaml.safe_load(f)
+
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=window)
+    log(f"回看 {window} 小時（cutoff {cutoff.isoformat()}），來源檔 {sources_file}")
+    data = collect(sources, cutoff, max_per)
+    for domain, (items, n) in data.items():
+        log(f"  {domain}: {len(items)}/{n} 則")
+
+    payload = build_payload(data, window)
+
+    if args.dry_run:
+        import json
+        print(json.dumps(payload, ensure_ascii=False, indent=2))
+        return 0
+
+    webhook = os.environ.get("DISCORD_WEBHOOK")
+    if not webhook:
+        log("✘ 缺少 DISCORD_WEBHOOK 環境變數（或用 --dry-run）")
+        return 2
+    code = push_discord(payload, webhook)
+    log(f"✔ 已推送到 Discord（HTTP {code}）")
+    oc = push_openclaw(payload)
+    if oc:
+        log(f"✔ 已推送到 Openclaw（HTTP {oc}）")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
