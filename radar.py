@@ -211,12 +211,14 @@ def push_openclaw(payload):
     return r.status_code
 
 
-ANTHROPIC_URL = "https://api.anthropic.com/v1/messages"
-DEFAULT_MODEL = "claude-haiku-5-5"
+# 預設走 NVIDIA NIM（OpenAI 相容、免費）。要換 Groq／Gemini 相容端點／地端模型，
+# 只要改環境變數 LLM_BASE_URL / LLM_MODEL，程式不用動。
+DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
+DEFAULT_MODEL = "meta/llama-3.1-8b-instruct"
 
 
-def summarize_items(items, api_key, model):
-    """一次呼叫 Claude 幫所有要顯示的項目各寫一句技術摘要。
+def summarize_items(items, api_key, model, base_url):
+    """一次呼叫 LLM（OpenAI 相容 /chat/completions）幫所有要顯示的項目各寫一句技術摘要。
     回傳 {index: 摘要}；任何失敗回傳 None，讓呼叫端退回 RSS 描述。"""
     if not items:
         return {}
@@ -230,19 +232,22 @@ def summarize_items(items, api_key, model):
     body = {
         "model": model,
         "max_tokens": min(4096, 80 * len(items) + 200),
+        "temperature": 0.3,
         "messages": [{"role": "user", "content": prompt}],
     }
     headers = {
-        "x-api-key": api_key,
-        "anthropic-version": "2023-06-01",
+        "Authorization": f"Bearer {api_key}",
         "content-type": "application/json",
     }
     try:
-        r = requests.post(ANTHROPIC_URL, json=body, headers=headers, timeout=60)
+        r = requests.post(base_url.rstrip("/") + "/chat/completions",
+                          json=body, headers=headers, timeout=60)
+        if r.status_code >= 400:
+            log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
         r.raise_for_status()
-        text = "".join(b.get("text", "") for b in r.json().get("content", []))
+        text = r.json()["choices"][0]["message"]["content"]
     except Exception as e:
-        log(f"  ! Claude 摘要失敗，退回 RSS 描述：{e}")
+        log(f"  ! LLM 摘要失敗，退回 RSS 描述：{e}")
         return None
     out = {}
     for line in text.splitlines():
@@ -259,11 +264,12 @@ def attach_summaries(data):
     items = [it for (its, _n) in data.values() for it in its]
     if not items:
         return
-    key = os.environ.get("ANTHROPIC_API_KEY")
-    model = os.environ.get("ANTHROPIC_MODEL") or DEFAULT_MODEL
-    ai = summarize_items(items, key, model) if key else None
+    key = os.environ.get("LLM_API_KEY")
+    model = os.environ.get("LLM_MODEL") or DEFAULT_MODEL
+    base = os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL
+    ai = summarize_items(items, key, model, base) if key else None
     if key and ai:
-        log(f"  ✔ Claude（{model}）摘要 {len(ai)}/{len(items)} 則")
+        log(f"  ✔ LLM 摘要 {len(ai)}/{len(items)} 則（{model}）")
     for i, it in enumerate(items):
         s = ((ai or {}).get(i) or it.get("summary") or "").strip()
         it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
