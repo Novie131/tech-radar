@@ -243,7 +243,7 @@ def summarize_items(items, api_key, model, base_url):
     text = None
     for attempt in range(2):                      # 逾時等暫時性問題，重試一次
         try:
-            r = requests.post(url, json=body, headers=headers, timeout=90)
+            r = requests.post(url, json=body, headers=headers, timeout=45)
             if r.status_code >= 400:
                 log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
             r.raise_for_status()
@@ -277,10 +277,12 @@ def attach_summaries(data):
         done = 0
         for start in range(0, len(items), batch):
             res = summarize_items(items[start:start + batch], key, model, base)
-            if res:
-                for li, s in res.items():
-                    ai[start + li] = s
-                done += len(res)
+            if res is None:            # 端點無回應：立刻停手，別把整個 job 的時間耗光
+                log(f"  ! 摘要中止（端點無回應），已完成 {done} 則，其餘退回 RSS 描述")
+                break
+            for li, s in res.items():
+                ai[start + li] = s
+            done += len(res)
         if done:
             log(f"  ✔ LLM 摘要 {done}/{len(items)} 則（{model}）")
     for i, it in enumerate(items):
