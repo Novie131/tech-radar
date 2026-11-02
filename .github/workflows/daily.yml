@@ -23,10 +23,12 @@ jobs:
           python-version: "3.12"
       - name: 安裝依賴
         run: pip install -r requirements.txt
-      - name: 抓取、分類、推送
+      - name: 抓取、分類、摘要、推送
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
           OPENCLAW_WEBHOOK: ${{ secrets.OPENCLAW_WEBHOOK }}
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          ANTHROPIC_MODEL: claude-haiku-5-5
           WINDOW_HOURS: "24"
           MAX_PER_DOMAIN: "12"
         run: python radar.py
