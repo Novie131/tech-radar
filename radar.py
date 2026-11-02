@@ -104,6 +104,7 @@ def collect(sources, cutoff, max_per_domain):
             name, url = feed.get("name", url_host(feed.get("url"))), feed.get("url")
             if not url:
                 continue
+            kws = [k.lower() for k in (feed.get("keywords") or [])]
             d = fetch(url)
             if not d:
                 continue
@@ -116,6 +117,10 @@ def collect(sources, cutoff, max_per_domain):
                 key = norm_key(title, link)
                 if not title or key in seen:
                     continue
+                if kws:                       # 來源有設關鍵字：標題或摘要都沒命中就跳過
+                    hay = (title + " " + clean_text(getattr(e, "summary", ""), 400)).lower()
+                    if not any(k in hay for k in kws):
+                        continue
                 seen.add(key)
                 items.append({
                     "title": title,
@@ -135,8 +140,26 @@ def url_host(url):
     return m.group(1) if m else (url or "source")
 
 
+EMBED_LIMIT = 3900          # Discord 單一 embed description 上限是 4096，留點餘裕
+
+
+def chunk_lines(lines, limit):
+    """把多行切成數頁，每頁字元數不超過 limit（整行為單位，不切半）。"""
+    pages, cur, cur_len = [], [], 0
+    for ln in lines:
+        add = len(ln) + 1
+        if cur and cur_len + add > limit:
+            pages.append("\n".join(cur))
+            cur, cur_len = [], 0
+        cur.append(ln)
+        cur_len += add
+    if cur:
+        pages.append("\n".join(cur))
+    return pages or [""]
+
+
 def build_messages(data, window_hours):
-    """回傳一串 Discord 訊息（payload），一個領域一則，避免超過單則 6000 字元上限。"""
+    """回傳一串 Discord 訊息（payload），一個領域一則；過長自動分頁，避免超過上限。"""
     today = datetime.now(timezone.utc).astimezone(
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     total = sum(len(v[0]) for v in data.values())
@@ -158,15 +181,15 @@ def build_messages(data, window_hours):
             summ = (it.get("display_summary") or "").strip()
             summ_line = f"\n　{summ}" if summ else ""
             lines.append(f"• [{title}]({it['link']}){summ_line}\n　_{it['source']} · {tm}_{tagtxt}")
-        desc = "\n".join(lines)
-        if len(desc) > 4000:                       # Discord 單一 embed description 上限 4096
-            desc = desc[:4000].rsplit("\n", 1)[0] + "\n…"
+        pages = chunk_lines(lines, EMBED_LIMIT)     # 超過上限就分頁，不截斷、不漏項目
         more = f"（另有 {n - len(items)} 則未列）" if n > len(items) else ""
-        msgs.append({"embeds": [{
-            "title": f"{icon} {domain}（{n}）{more}",
-            "description": desc,
-            "color": color,
-        }]})
+        for idx, page in enumerate(pages):
+            part = f"（{idx + 1}/{len(pages)}）" if len(pages) > 1 else ""
+            msgs.append({"embeds": [{
+                "title": f"{icon} {domain}（{n}）{part}{more if idx == 0 else ''}",
+                "description": page,
+                "color": color,
+            }]})
     return msgs
 
 
@@ -242,7 +265,8 @@ def attach_summaries(data):
     if key and ai:
         log(f"  ✔ Claude（{model}）摘要 {len(ai)}/{len(items)} 則")
     for i, it in enumerate(items):
-        it["display_summary"] = (ai or {}).get(i) or it.get("summary") or ""
+        s = ((ai or {}).get(i) or it.get("summary") or "").strip()
+        it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
 
 
 def main():

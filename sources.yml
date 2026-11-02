@@ -8,10 +8,19 @@
   - name: CISA Advisories
     url: https://www.cisa.gov/cybersecurity-advisories/all.xml
 AI:
+  # arXiv 每天幾百篇，用 keywords 過濾：只收標題或摘要命中任一關鍵字的。
+  # 要放寬就多加詞、要更嚴就減詞；清掉整個 keywords 就是全收。
   - name: arXiv cs.AI
     url: https://rss.arxiv.org/rss/cs.AI
+    keywords: [agent, LLM, GPT, RAG, retrieval, reasoning, multimodal, diffusion,
+               fine-tun, alignment, reinforcement, quantization, distillation,
+               mixture-of-experts, MoE, long-context, benchmark]
   - name: arXiv cs.CL
     url: https://rss.arxiv.org/rss/cs.CL
+    keywords: [agent, LLM, GPT, RAG, retrieval, reasoning, multimodal, diffusion,
+               fine-tun, alignment, reinforcement, quantization, distillation,
+               mixture-of-experts, MoE, long-context, benchmark]
+  # Hugging Face 部落格本身就是精選，不過濾。
   - name: Hugging Face Blog
     url: https://huggingface.co/blog/feed.xml
 GPU:
