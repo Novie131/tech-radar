@@ -320,7 +320,7 @@ def probe_models():
 
 
 class ModelGone(Exception):
-    """模型已下架或不存在（HTTP 404/410）：換下一個模型，不必重試。"""
+    """這個模型不能用（下架／帳號叫不到 404/410、或回空內容）：換下一個模型，不必重試。"""
 
 
 def summarize_items(items, api_key, model, base_url):
@@ -365,10 +365,13 @@ def summarize_items(items, api_key, model, base_url):
                 return None
             continue
         try:
-            text = r.json()["choices"][0]["message"]["content"]
+            text = r.json()["choices"][0]["message"].get("content")
         except Exception as e:
             log(f"  ! 摘要回應格式不對：{e}")
             return None
+        if not (text or "").strip():
+            # 推理型模型可能把 token 全花在思考、content 是 null：視為這個模型不適用
+            raise ModelGone("回應內容是空的（可能是推理型模型）")
         break
     out = {}
     for line in text.splitlines():
@@ -396,7 +399,7 @@ def attach_summaries(data):
             try:
                 res = summarize_items(items[start:start + batch], key, models[mi], base)
             except ModelGone as e:
-                log(f"  ! 模型 {models[mi]} 已下架／不存在（{e}）")
+                log(f"  ! 模型 {models[mi]} 不能用（{e}）")
                 mi += 1
                 if mi >= len(models):
                     log("  ! 沒有可用的模型了，其餘退回 RSS 描述（請更新 LLM_MODEL）")
@@ -446,7 +449,14 @@ def main():
         log(f"✘ 所有來源（{FEED_STATS['fail']} 個）都抓取失敗，疑似網路問題，不推送")
         return 3
 
-    attach_summaries(data)
+    try:
+        attach_summaries(data)
+    except Exception as e:                   # 摘要是加分項：任何錯誤都不能擋住推送
+        log(f"  ! 摘要發生未預期錯誤，全部退回 RSS 描述：{e!r}")
+        for its, _n in data.values():
+            for it in its:
+                s = (it.get("summary") or "").strip()
+                it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
     messages = build_messages(data, window)
 
     if args.dry_run:
