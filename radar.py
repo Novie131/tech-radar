@@ -23,6 +23,7 @@
 用法：
   python radar.py            # 抓並推送（讀 DISCORD_WEBHOOK）
   python radar.py --dry-run  # 只印出會送的內容，不真的發
+  python radar.py --probe-models  # 實測候選摘要模型（能不能叫、多快），不推送
 """
 import argparse
 import html
@@ -262,8 +263,60 @@ def push_openclaw(payload):
 # 預設走 NVIDIA NIM（OpenAI 相容、免費）。要換 Groq／Gemini 相容端點／地端模型，
 # 只要改環境變數 LLM_BASE_URL / LLM_MODEL，程式不用動。
 DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
-# 可給逗號分隔的多個模型：前一個被下架（404/410）就自動換下一個，不會整段摘要失效。
-DEFAULT_MODEL = "google/gemma-3-12b-it,nv-mistralai/mistral-nemo-12b-instruct"
+# 可給逗號分隔的多個模型：前一個被下架／帳號叫不到（404/410）就自動換下一個。
+DEFAULT_MODEL = ("meta/llama-3.2-11b-vision-instruct,nvidia/nemotron-3.5-lightning-30b-a3b,"
+                 "z-ai/glm-5.3-flash,deepseek-ai/deepseek-v4.1-flash,openai/gpt-oss-20b")
+
+# --probe-models 預設測的候選（NIM /v1/models 有列，但帳號不一定叫得到，要實測）
+PROBE_MODELS = [
+    "meta/llama-3.2-11b-vision-instruct", "meta/llama-3.2-90b-vision-instruct",
+    "nvidia/nemotron-3.5-lightning-30b-a3b", "nvidia/nemotron-3.5-bolt-e4b",
+    "nvidia/nemotron-nano-3-30b-a3b", "nvidia/llama-3.1-nemotron-70b-instruct",
+    "z-ai/glm-5.3-flash", "deepseek-ai/deepseek-v4.1-flash", "minimaxai/minimax-m3.1-flash",
+    "moonshotai/kimi-k2.6", "mistralai/mistral-large-2-instruct", "openai/gpt-oss-20b",
+    "google/gemma-3-12b-it", "google/gemma-4-31b-it",
+]
+
+
+def probe_models():
+    """實測每個候選模型：能不能叫、多快、輸出長怎樣。只印結果，不推 Discord。"""
+    from concurrent.futures import ThreadPoolExecutor
+    key = os.environ.get("LLM_API_KEY")
+    if not key:
+        log("✘ 沒有 LLM_API_KEY，無法測試")
+        return 2
+    base = (os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL).rstrip("/")
+    env_list = os.environ.get("LLM_PROBE_MODELS")
+    models = [m.strip() for m in env_list.split(",") if m.strip()] if env_list else PROBE_MODELS
+    timeout = float(os.environ.get("LLM_TIMEOUT") or 45)
+    prompt = ("你是技術新聞編輯。下面有多則新聞，請為每一則寫一句繁體中文技術摘要，每則 40 字以內。"
+              "只輸出「編號. 摘要」，一行一則。\n\n"
+              "1. NVIDIA announces new CUDA release with improved FP8 support\n"
+              "2. Critical RCE vulnerability found in popular VPN appliance, CVE assigned")
+
+    def one(model):
+        t0 = time.time()
+        try:
+            r = requests.post(base + "/chat/completions", timeout=timeout,
+                              headers={"Authorization": f"Bearer {key}", "content-type": "application/json"},
+                              json={"model": model, "max_tokens": 300, "temperature": 0.3,
+                                    "messages": [{"role": "user", "content": prompt}]})
+            dt = time.time() - t0
+            if r.status_code >= 400:
+                return model, f"✘ {r.status_code}", dt, r.text[:80].replace("\n", " ")
+            text = (r.json()["choices"][0]["message"].get("content") or "").strip()
+            return model, "✔ OK" if text else "△ 空回應", dt, text[:90].replace("\n", " ｜ ")
+        except Exception as e:
+            return model, "✘ 逾時/錯誤", time.time() - t0, str(e)[:80]
+
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        results = list(ex.map(one, models))
+    print(f"模型實測（{base}，逾時 {timeout:.0f}s）：")
+    for model, status, dt, detail in sorted(results, key=lambda x: (not x[1].startswith("✔"), x[2])):
+        print(f"{status:8} {dt:5.1f}s  {model}\n           {detail}")
+    ok = [m for m, st, _d, _t in sorted(results, key=lambda x: x[2]) if st.startswith("✔")]
+    print("\n可用（由快到慢）：" + (",".join(ok) if ok else "無"))
+    return 0 if ok else 1
 
 
 class ModelGone(Exception):
@@ -367,11 +420,14 @@ def attach_summaries(data):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只印出會送的內容，不真的發")
+    ap.add_argument("--probe-models", action="store_true", help="只實測候選摘要模型，不抓不推")
     args = ap.parse_args()
 
     n_env = load_dotenv()
     if n_env:
         log(f"已從 .env 載入 {n_env} 個設定")
+    if args.probe_models:
+        return probe_models()
 
     window = int(os.environ.get("WINDOW_HOURS") or 24)
     max_per = int(os.environ.get("MAX_PER_DOMAIN") or 12)
