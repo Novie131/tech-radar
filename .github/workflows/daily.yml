@@ -30,7 +30,8 @@ jobs:
           # 摘要 LLM（OpenAI 相容）。預設 NVIDIA NIM；換供應商只要改 LLM_BASE_URL / LLM_MODEL。
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: https://integrate.api.nvidia.com/v1
-          LLM_MODEL: meta/llama-3.1-8b-instruct
+          # 逗號分隔＝備援順序：第一個被 NIM 下架（410）就自動換下一個
+          LLM_MODEL: google/gemma-3-12b-it,nv-mistralai/mistral-nemo-12b-instruct
           WINDOW_HOURS: "24"
           MAX_PER_DOMAIN: "12"
         run: python radar.py

@@ -23,6 +23,14 @@ AI:
   # Hugging Face 部落格本身就是精選，不過濾。
   - name: Hugging Face Blog
     url: https://huggingface.co/blog/feed.xml
+  # arXiv 只在美東週日～週四晚上發布（週末、假日、延遲時 feed 是空的），
+  # 所以加幾個每天都有更新的新聞／部落格來源，AI 區才不會整天 0 則。
+  - name: OpenAI News
+    url: https://openai.com/news/rss.xml
+  - name: The Decoder
+    url: https://the-decoder.com/feed/
+  - name: Simon Willison
+    url: https://simonwillison.net/atom/everything/
 GPU:
   - name: NVIDIA Blog
     url: https://blogs.nvidia.com/feed/

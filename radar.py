@@ -262,7 +262,12 @@ def push_openclaw(payload):
 # 預設走 NVIDIA NIM（OpenAI 相容、免費）。要換 Groq／Gemini 相容端點／地端模型，
 # 只要改環境變數 LLM_BASE_URL / LLM_MODEL，程式不用動。
 DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
-DEFAULT_MODEL = "meta/llama-3.1-8b-instruct"
+# 可給逗號分隔的多個模型：前一個被下架（404/410）就自動換下一個，不會整段摘要失效。
+DEFAULT_MODEL = "google/gemma-3-12b-it,nv-mistralai/mistral-nemo-12b-instruct"
+
+
+class ModelGone(Exception):
+    """模型已下架或不存在（HTTP 404/410）：換下一個模型，不必重試。"""
 
 
 def summarize_items(items, api_key, model, base_url):
@@ -292,15 +297,26 @@ def summarize_items(items, api_key, model, base_url):
     for attempt in range(2):                      # 逾時等暫時性問題，重試一次
         try:
             r = requests.post(url, json=body, headers=headers, timeout=float(os.environ.get("LLM_TIMEOUT") or 45))
-            if r.status_code >= 400:
-                log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
-            r.raise_for_status()
-            text = r.json()["choices"][0]["message"]["content"]
-            break
-        except Exception as e:
+        except Exception as e:                    # 連線錯誤／逾時：可重試
             if attempt == 1:
                 log(f"  ! LLM 摘要失敗，退回 RSS 描述：{e}")
                 return None
+            continue
+        if r.status_code in (404, 410):
+            raise ModelGone(f"{r.status_code} {r.text[:200]}")
+        if r.status_code >= 400:
+            log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
+            if r.status_code < 500 and r.status_code not in (408, 429):
+                return None                       # 金鑰錯、參數錯等：重試也沒用
+            if attempt == 1:
+                return None
+            continue
+        try:
+            text = r.json()["choices"][0]["message"]["content"]
+        except Exception as e:
+            log(f"  ! 摘要回應格式不對：{e}")
+            return None
+        break
     out = {}
     for line in text.splitlines():
         m = re.match(r"\s*(\d+)\s*[.)):：、]\s*(.+)", line)
@@ -312,27 +328,37 @@ def summarize_items(items, api_key, model, base_url):
 
 
 def attach_summaries(data):
-    """替要顯示的每則補上 display_summary：有 API key 用 Claude，否則用 RSS 描述。"""
+    """替要顯示的每則補上 display_summary：有 API key 用 LLM，否則用 RSS 描述。"""
     items = [it for (its, _n) in data.values() for it in its]
     if not items:
         return
     key = os.environ.get("LLM_API_KEY")
-    model = os.environ.get("LLM_MODEL") or DEFAULT_MODEL
+    models = [m.strip() for m in (os.environ.get("LLM_MODEL") or DEFAULT_MODEL).split(",") if m.strip()]
     base = os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL
     batch = int(os.environ.get("LLM_BATCH") or 8)   # 分批，避免一次太多拖到逾時
     ai = {}
-    if key:
-        done = 0
-        for start in range(0, len(items), batch):
-            res = summarize_items(items[start:start + batch], key, model, base)
+    if key and models:
+        done, mi, start = 0, 0, 0
+        while start < len(items):
+            try:
+                res = summarize_items(items[start:start + batch], key, models[mi], base)
+            except ModelGone as e:
+                log(f"  ! 模型 {models[mi]} 已下架／不存在（{e}）")
+                mi += 1
+                if mi >= len(models):
+                    log("  ! 沒有可用的模型了，其餘退回 RSS 描述（請更新 LLM_MODEL）")
+                    break
+                log(f"  → 改用 {models[mi]}")
+                continue                   # 同一批換模型重來
             if res is None:            # 端點無回應：立刻停手，別把整個 job 的時間耗光
-                log(f"  ! 摘要中止（端點無回應），已完成 {done} 則，其餘退回 RSS 描述")
+                log(f"  ! 摘要中止（原因見上一行），已完成 {done} 則，其餘退回 RSS 描述")
                 break
             for li, s in res.items():
                 ai[start + li] = s
             done += len(res)
+            start += batch
         if done:
-            log(f"  ✔ LLM 摘要 {done}/{len(items)} 則（{model}）")
+            log(f"  ✔ LLM 摘要 {done}/{len(items)} 則（{models[mi]}）")
     for i, it in enumerate(items):
         s = (ai.get(i) or it.get("summary") or "").strip()
         it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
