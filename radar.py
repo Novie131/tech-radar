@@ -11,6 +11,14 @@
 - WINDOW_HOURS      回看幾小時（預設 24）
 - MAX_PER_DOMAIN    每個領域最多幾則（預設 12）
 - SOURCES_FILE      來源檔（預設 sources.yml）
+- LLM_API_KEY / LLM_BASE_URL / LLM_MODEL  摘要用 LLM（OpenAI 相容，選用）
+- LLM_TIMEOUT       單次摘要呼叫逾時秒數（預設 45；地端模型較慢可調大）
+- RADAR_LABEL       附在標題列的標記（選用，例如「Pi · 地端 qwen」，方便兩個頻道並排比較）
+- FAIL_IF_NO_FEEDS  設 1 時：所有來源都抓取失敗就不推送、exit 3（Pi 用，讓下個時段重試；GitHub 不設）
+- ENV_FILE          .env 路徑（預設與 radar.py 同資料夾的 .env）
+
+.env：同資料夾有 .env 就讀（KEY=VALUE 一行一個），沒有就照舊。
+只補「還沒設」的變數、不覆蓋既有環境變數，所以 GitHub Actions 那條行為不變。
 
 用法：
   python radar.py            # 抓並推送（讀 DISCORD_WEBHOOK）
@@ -53,6 +61,37 @@ def log(*a):
     print(*a, file=sys.stderr)
 
 
+def load_dotenv(path=None):
+    """讀 .env：有就讀、沒有照舊。只補還沒設的變數（既有環境變數優先，不覆蓋）。
+    不印任何值，避免 webhook / key 出現在 log。回傳實際載入的變數數。"""
+    path = path or os.environ.get("ENV_FILE") or os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except FileNotFoundError:
+        return 0
+    n = 0
+    for raw in lines:
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        k, sep, v = line.partition("=")
+        k, v = k.strip(), v.strip()
+        if not sep or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", k):
+            continue
+        if len(v) >= 2 and v[0] == v[-1] and v[0] in "\"'":
+            v = v[1:-1]                       # 去成對引號
+        else:
+            v = re.split(r"\s+#", v, maxsplit=1)[0]   # 去行尾註解（「空白#」之後）
+        if k not in os.environ:
+            os.environ[k] = v
+            n += 1
+    return n
+
+
 def clean_text(s, limit=180):
     if not s:
         return ""
@@ -84,13 +123,19 @@ def extra_tags(title, primary):
     return tags
 
 
+FEED_STATS = {"ok": 0, "fail": 0}
+
+
 def fetch(url):
     """抓 feed；失敗回傳 None（不讓單一來源壞掉整批）。"""
     try:
         r = requests.get(url, timeout=25, headers={"User-Agent": UA})
         r.raise_for_status()
-        return feedparser.parse(r.content)
+        d = feedparser.parse(r.content)
+        FEED_STATS["ok"] += 1
+        return d
     except Exception as e:
+        FEED_STATS["fail"] += 1
         log(f"  ! 抓取失敗 {url}: {e}")
         return None
 
@@ -164,6 +209,9 @@ def build_messages(data, window_hours):
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
     total = sum(len(v[0]) for v in data.values())
     header = f"📡 **技術雷達** · {today}（台北）· 過去 {window_hours} 小時 · 共 {total} 則"
+    label = (os.environ.get("RADAR_LABEL") or "").strip()
+    if label:
+        header += f" · {label}"
 
     if total == 0:
         return [{"content": header + "\n今日無新項目。"}]
@@ -243,7 +291,7 @@ def summarize_items(items, api_key, model, base_url):
     text = None
     for attempt in range(2):                      # 逾時等暫時性問題，重試一次
         try:
-            r = requests.post(url, json=body, headers=headers, timeout=45)
+            r = requests.post(url, json=body, headers=headers, timeout=float(os.environ.get("LLM_TIMEOUT") or 45))
             if r.status_code >= 400:
                 log(f"  ! 摘要 API {r.status_code}：{r.text[:300]}")
             r.raise_for_status()
@@ -295,6 +343,10 @@ def main():
     ap.add_argument("--dry-run", action="store_true", help="只印出會送的內容，不真的發")
     args = ap.parse_args()
 
+    n_env = load_dotenv()
+    if n_env:
+        log(f"已從 .env 載入 {n_env} 個設定")
+
     window = int(os.environ.get("WINDOW_HOURS") or 24)
     max_per = int(os.environ.get("MAX_PER_DOMAIN") or 12)
     sources_file = os.environ.get("SOURCES_FILE") or os.path.join(
@@ -308,6 +360,9 @@ def main():
     data = collect(sources, cutoff, max_per)
     for domain, (items, n) in data.items():
         log(f"  {domain}: {len(items)}/{n} 則")
+    if FEED_STATS["ok"] == 0 and os.environ.get("FAIL_IF_NO_FEEDS") == "1":
+        log(f"✘ 所有來源（{FEED_STATS['fail']} 個）都抓取失敗，疑似網路問題，不推送")
+        return 3
 
     attach_summaries(data)
     messages = build_messages(data, window)

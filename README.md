@@ -10,10 +10,10 @@
 ## 運作
 
 ```
-每天 08:00（台北）→ 抓各來源過去 24h 的項目 → 去重／濾窗 → 依領域分類 → 推到 Discord → 結束（冷卻到隔天）
+每天 08:17（台北）→ 抓各來源過去 24h 的項目 → 去重／濾窗 → 依領域分類 → 推到 Discord → 結束（冷卻到隔天）
 ```
 
-- 排程：`.github/workflows/daily.yml`，cron `0 0 * * *`（00:00 UTC = 台北 08:00）。
+- 排程：`.github/workflows/daily.yml`，cron `17 0 * * *`（00:17 UTC = 台北 08:17，避開整點壅塞）。
 - 主程式：`radar.py`。來源清單：`sources.yml`（可自由增減）。
 
 ## 上線設定（一次）
@@ -23,7 +23,7 @@
    - 名稱 `DISCORD_WEBHOOK`，值填你的 Discord 頻道 webhook URL。（必要）
    - 名稱 `LLM_API_KEY`，值填你的 LLM API key（預設用 [NVIDIA NIM](https://build.nvidia.com)，免費、免信用卡，去申請一把）。（選用：有填才會用 LLM 寫技術摘要，沒填就顯示 RSS 原生描述）
 3. 到 **Actions** 頁，若提示啟用 workflow 就啟用。
-4. 點 **每日技術雷達 → Run workflow** 手動觸發一次，確認 Discord 收到。之後每天 08:00 自動跑。
+4. 點 **每日技術雷達 → Run workflow** 手動觸發一次，確認 Discord 收到。之後每天 08:17 自動跑。
 
 ### 怎麼拿 Discord webhook
 
@@ -34,7 +34,75 @@ Discord 頻道 → 編輯頻道 → 整合 → Webhook → 新增 Webhook → �
 - **改來源**：編輯 `sources.yml`，每個領域底下加／減 `- name/url`。要加新領域就加一個頂層鍵（記得在 `radar.py` 的 `DOMAIN_STYLE` 給它顏色與圖示，沒有也會用預設）。
 - **改時間**：改 `daily.yml` 的 cron（UTC）。例如台北 09:00 = `0 1 * * *`。
 - **改回看範圍／每區則數**：workflow 裡的 `WINDOW_HOURS`、`MAX_PER_DOMAIN`。
-- **本機測試**：`pip install -r requirements.txt` 後 `python radar.py --dry-run`（只印不發）。
+- **本機測試**：`pip install -r requirements.txt` 後 `python radar.py --dry-run`（只印不發）。同資料夾有 `.env` 會自動讀（不覆蓋已設定的環境變數；GitHub Actions 沒有 `.env`，行為不變）。
+
+## 雙軌冗餘：樹莓派（頻道 B）
+
+GitHub 免費排程偶爾會整次跳過、不留紀錄。所以另外讓樹莓派用 cron 跑同一個 repo、發到**另一個頻道 B**；兩條完全獨立，一條漏了另一條還在。Pi 只跑這個輕量腳本（抓 RSS＋呼叫遠端 API），不跑模型。
+
+`pi/run.sh` 幫你處理：
+- **自動更新**：每次先 `git pull --ff-only`（失敗就用現有版本照跑）；`requirements.txt` 有變才重裝套件（`.venv`）。
+- **一天只發一次**：成功推送後寫 `.state/last_sent`；crontab 排兩個時段，第一個成功，第二個自動略過；第一個因 WiFi 斷線失敗，第二個補發。
+- **等網路**：先確認連得到 Discord，最多等約 5 分鐘。
+- **網路半通保護**：`.env` 設 `FAIL_IF_NO_FEEDS=1` 時，所有 RSS 都抓不到就不推「今日無新項目」，留給下一個時段。
+- **防重疊**：`flock`，上一個時段還在跑就略過。
+- Log：`logs/YYYY-MM-DD.log`，只留 30 天。
+
+### 設定步驟（一次）
+
+```bash
+# 1. 時區設台北（crontab 用系統時區）
+sudo timedatectl set-timezone Asia/Taipei
+
+# 2. 基本套件（Raspberry Pi OS 通常都有，保險起見）
+sudo apt update && sudo apt install -y git python3-venv
+
+# 3. 下載（repo 是公開的就免認證；私有的話用 deploy key 或 token）
+cd ~ && git clone https://github.com/Novie131/tech-radar.git
+cd tech-radar
+
+# 4. 設定 → 填頻道 B 的 DISCORD_WEBHOOK（＋要摘要就填 LLM_API_KEY）
+cp .env.example .env && chmod 600 .env
+nano .env
+
+# 5. 先試跑（只印不發），再真的發一次確認頻道 B 收到
+DRY_RUN=1 pi/run.sh;  tail -30 logs/$(date +%F).log
+FORCE=1 pi/run.sh;    tail -5 logs/$(date +%F).log
+
+# 6. 排程：08:17 主時段、09:17 備援（今天已發就自動略過）
+crontab -e
+```
+
+在 crontab 加這兩行（路徑換成你的 clone 位置，`~` 在 crontab 裡不一定會展開，寫絕對路徑）：
+
+```
+17 8 * * * /home/pi/tech-radar/pi/run.sh
+17 9 * * * /home/pi/tech-radar/pi/run.sh
+```
+
+想更保險可以再加 `17 12 * * *` 之類的時段——反正一天只會發一次。
+
+### 檢查
+
+```bash
+cat ~/tech-radar/.state/last_sent          # 今天日期 = 今天已發
+tail -20 ~/tech-radar/logs/$(date +%F).log
+grep CRON /var/log/syslog | tail           # cron 有沒有觸發（或 journalctl -u cron）
+```
+
+### 選配：Pi 用內網 Openclaw 主機的地端模型寫摘要
+
+`.env` 把三個 LLM 變數改指向地端（以 Ollama 為例，其他 OpenAI 相容伺服器同理）：
+
+```
+LLM_API_KEY=ollama
+LLM_BASE_URL=http://<openclaw主機IP>:11434/v1
+LLM_MODEL=qwen2.5:7b-instruct
+LLM_TIMEOUT=120
+RADAR_LABEL=Pi · 地端 qwen2.5
+```
+
+這樣頻道 A（NIM llama-3.1-8b）和頻道 B（地端模型）每天並排出現，可直接比較摘要品質。地端主機沒開或太慢時，一樣會退回 RSS 描述，不影響推送。
 
 ## 第二個推送目標（Openclaw／地端）
 
