@@ -35,8 +35,9 @@ jobs:
           # 摘要 LLM（OpenAI 相容）。預設 NVIDIA NIM；換供應商只要改 LLM_BASE_URL / LLM_MODEL。
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: https://integrate.api.nvidia.com/v1
-          # 逗號分隔＝備援順序：叫不到（404/410）就自動換下一個。用 probe 實測後再收斂成 1～2 個。
-          LLM_MODEL: meta/llama-3.2-11b-vision-instruct,nvidia/nemotron-3.5-lightning-30b-a3b,z-ai/glm-5.3-flash,deepseek-ai/deepseek-v4.1-flash,openai/gpt-oss-20b
+          # 逗號分隔＝備援順序：叫不到（404/410）或空回應就自動換下一個。
+          # 2026-11-03 probe 實測可用：bolt-e4b（2.2s）、minimax-m3.1-flash（13.3s）。模型再被下架就勾 probe 重測。
+          LLM_MODEL: nvidia/nemotron-3.5-bolt-e4b,minimaxai/minimax-m3.1-flash
           WINDOW_HOURS: "24"
           MAX_PER_DOMAIN: "12"
         run: python radar.py ${{ inputs.probe && '--probe-models' || '' }}

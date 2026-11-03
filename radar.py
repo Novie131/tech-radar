@@ -264,8 +264,8 @@ def push_openclaw(payload):
 # 只要改環境變數 LLM_BASE_URL / LLM_MODEL，程式不用動。
 DEFAULT_BASE_URL = "https://integrate.api.nvidia.com/v1"
 # 可給逗號分隔的多個模型：前一個被下架／帳號叫不到（404/410）就自動換下一個。
-DEFAULT_MODEL = ("meta/llama-3.2-11b-vision-instruct,nvidia/nemotron-3.5-lightning-30b-a3b,"
-                 "z-ai/glm-5.3-flash,deepseek-ai/deepseek-v4.1-flash,openai/gpt-oss-20b")
+# 2026-11-03 用 --probe-models 實測：只有這兩個可用（bolt 2.2s、minimax 13.3s），其餘 404／逾時／空回應。
+DEFAULT_MODEL = "nvidia/nemotron-3.5-bolt-e4b,minimaxai/minimax-m3.1-flash"
 
 # --probe-models 預設測的候選（NIM /v1/models 有列，但帳號不一定叫得到，要實測）
 PROBE_MODELS = [
