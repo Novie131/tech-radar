@@ -204,7 +204,7 @@ def chunk_lines(lines, limit):
     return pages or [""]
 
 
-def build_messages(data, window_hours):
+def build_messages(data, window_hours, note=""):
     """回傳一串 Discord 訊息（payload），一個領域一則；過長自動分頁，避免超過上限。"""
     today = datetime.now(timezone.utc).astimezone(
         timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
@@ -213,6 +213,8 @@ def build_messages(data, window_hours):
     label = (os.environ.get("RADAR_LABEL") or "").strip()
     if label:
         header += f" · {label}"
+    if note:
+        header += f"\n{note}"
 
     if total == 0:
         return [{"content": header + "\n今日無新項目。"}]
@@ -384,10 +386,11 @@ def summarize_items(items, api_key, model, base_url):
 
 
 def attach_summaries(data):
-    """替要顯示的每則補上 display_summary：有 API key 用 LLM，否則用 RSS 描述。"""
+    """替要顯示的每則補上 display_summary：有 API key 用 LLM，否則用 RSS 描述。
+    回傳 (LLM 成功則數, 總則數)；沒設 key 或沒項目回傳 None（不需要提示）。"""
     items = [it for (its, _n) in data.values() for it in its]
     if not items:
-        return
+        return None
     key = os.environ.get("LLM_API_KEY")
     models = [m.strip() for m in (os.environ.get("LLM_MODEL") or DEFAULT_MODEL).split(",") if m.strip()]
     base = os.environ.get("LLM_BASE_URL") or DEFAULT_BASE_URL
@@ -418,6 +421,19 @@ def attach_summaries(data):
     for i, it in enumerate(items):
         s = (ai.get(i) or it.get("summary") or "").strip()
         it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
+    return (len(ai), len(items)) if (key and models) else None
+
+
+def summary_note(stat):
+    """摘要沒全部成功時，給 Discord 標題列的提示；全部成功或沒啟用 LLM 回傳空字串。"""
+    if not stat:
+        return ""
+    done, total = stat
+    if done == 0:
+        return "⚠️ 本日未使用 AI 摘要（顯示 RSS 描述；請看 Actions log，必要時勾 probe 重測模型）"
+    if done < total:
+        return f"⚠️ AI 摘要 {done}/{total} 則，其餘顯示 RSS 描述"
+    return ""
 
 
 def main():
@@ -450,14 +466,17 @@ def main():
         return 3
 
     try:
-        attach_summaries(data)
+        stat = attach_summaries(data)
     except Exception as e:                   # 摘要是加分項：任何錯誤都不能擋住推送
         log(f"  ! 摘要發生未預期錯誤，全部退回 RSS 描述：{e!r}")
+        n_items = 0
         for its, _n in data.values():
             for it in its:
+                n_items += 1
                 s = (it.get("summary") or "").strip()
                 it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
-    messages = build_messages(data, window)
+        stat = (0, n_items) if os.environ.get("LLM_API_KEY") else None
+    messages = build_messages(data, window, summary_note(stat))
 
     if args.dry_run:
         import json
