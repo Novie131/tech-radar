@@ -31,7 +31,6 @@ jobs:
       - name: 抓取、分類、摘要、推送
         env:
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
-          OPENCLAW_WEBHOOK: ${{ secrets.OPENCLAW_WEBHOOK }}
           # 摘要 LLM（OpenAI 相容）。預設 NVIDIA NIM；換供應商只要改 LLM_BASE_URL / LLM_MODEL。
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           LLM_BASE_URL: https://integrate.api.nvidia.com/v1
