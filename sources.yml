@@ -38,3 +38,8 @@ GPU:
     url: https://www.phoronix.com/rss.php
   - name: Tom's Hardware
     url: https://www.tomshardware.com/feeds/all
+影片:
+  # YouTube 頻道原生 RSS：https://www.youtube.com/feeds/videos.xml?channel_id=<UC 開頭的頻道 ID>
+  # 獨立成一個領域，避免一天約 6 支影片擠掉 AI 區的 arXiv／新聞名額。
+  - name: AI Engineer (YouTube)
+    url: https://www.youtube.com/feeds/videos.xml?channel_id=UCLKPca3kwwd-B59HNr-_lvA

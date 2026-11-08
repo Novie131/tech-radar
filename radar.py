@@ -44,6 +44,7 @@ DOMAIN_STYLE = {
     "資安": (0xE03131, "🛡️"),
     "AI": (0x4263EB, "🤖"),
     "GPU": (0x2F9E44, "🎮"),
+    "影片": (0xF03E3E, "🎬"),
 }
 DEFAULT_COLOR = 0x868E96
 
