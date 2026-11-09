@@ -7,6 +7,15 @@
 - **機器關著也跑**：排程跑在 GitHub Actions。冷卻期天然零成本——只有排程那一刻執行，其他時間什麼都不跑。
 - **金鑰安全**：Discord webhook 放 GitHub Secrets，不進程式碼、不進任何 prompt。
 
+## 影片深度摘要（選用，Gemini）
+
+`sources.yml` 的「影片」區放 YouTube 頻道 RSS。設了 `GEMINI_API_KEY`，每天會把新影片交給 Gemini API **直接看影片**（不抓字幕，所以 GitHub Actions 的雲端 IP 也能用），每支寫成「一句話／重點／可以直接用的做法／值得追的時事」，一支一則推到 Discord。程式在 `video_digest.py`。
+
+- **額度保護（免費版）**：每次最多 `VIDEO_MAX_PER_RUN`（預設 6）支；超過 `VIDEO_MAX_MINUTES`（預設 90）分鐘或標題像直播回放的跳過；每支間隔 15 秒；遇到 429 等一分鐘重試一次，再失敗就停。
+- **模型**：`GEMINI_MODEL` 逗號分隔＝備援順序，叫不到就換下一個。
+- **Pi 那條**：跟 GitHub 用同一把 key 會共用同一份免費額度。想讓 Pi 不做，就不填 key 或設 `VIDEO_DIGEST=0`。
+- **本機測試**：`.env` 填 `GEMINI_API_KEY` 後跑 `python radar.py --video-test <YouTube網址>`（只摘要一支、不推送）；一般試跑不想花額度就加 `--no-video`。
+
 ## 運作
 
 ```
@@ -20,6 +29,7 @@
 
 1. 建一個新的 GitHub repo，把這個資料夾的內容推上去。
 2. 到 repo 的 **Settings → Secrets and variables → Actions → New repository secret**，新增：
+   - 名稱 `GEMINI_API_KEY`，值填 Google AI Studio 的 API key。（選用：有填才會做影片深度摘要）
    - 名稱 `DISCORD_WEBHOOK`，值填你的 Discord 頻道 webhook URL。（必要）
    - 名稱 `LLM_API_KEY`，值填你的 LLM API key（預設用 [NVIDIA NIM](https://build.nvidia.com)，免費、免信用卡，去申請一把）。（選用：有填才會用 LLM 寫技術摘要，沒填就顯示 RSS 原生描述）
 3. 到 **Actions** 頁，若提示啟用 workflow 就啟用。

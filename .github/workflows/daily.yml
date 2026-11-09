@@ -20,7 +20,7 @@ concurrency:
 jobs:
   radar:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 45          # 影片深度摘要實測 16 分鐘的影片要約 3 分鐘，6 支要預留時間
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -37,6 +37,10 @@ jobs:
           # 逗號分隔＝備援順序：叫不到（404/410）或空回應就自動換下一個。
           # 2026-11-03 probe 實測可用：bolt-e4b（2.2s）、minimax-m3.1-flash（13.3s）。模型再被下架就勾 probe 重測。
           LLM_MODEL: nvidia/nemotron-3.5-bolt-e4b,minimaxai/minimax-m3.1-flash
+          # 影片深度摘要（Gemini 直接看 YouTube）。沒設這個 secret 就自動略過。
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VIDEO_MAX_PER_RUN: "6"
+          VIDEO_MAX_MINUTES: "90"
           WINDOW_HOURS: "24"
           MAX_PER_DOMAIN: "12"
         run: python radar.py ${{ inputs.probe && '--probe-models' || '' }}

@@ -16,6 +16,7 @@
 - RADAR_LABEL       附在標題列的標記（選用，例如「Pi · 地端 qwen」，方便兩個頻道並排比較）
 - FAIL_IF_NO_FEEDS  設 1 時：所有來源都抓取失敗就不推送、exit 3（Pi 用，讓下個時段重試；GitHub 不設）
 - ENV_FILE          .env 路徑（預設與 radar.py 同資料夾的 .env）
+- GEMINI_API_KEY    設了就對 YouTube 新影片做「影片深度摘要」（其餘 VIDEO_* 參數見 video_digest.py）
 
 .env：同資料夾有 .env 就讀（KEY=VALUE 一行一個），沒有就照舊。
 只補「還沒設」的變數、不覆蓋既有環境變數，所以 GitHub Actions 那條行為不變。
@@ -24,6 +25,8 @@
   python radar.py            # 抓並推送（讀 DISCORD_WEBHOOK）
   python radar.py --dry-run  # 只印出會送的內容，不真的發
   python radar.py --probe-models  # 實測候選摘要模型（能不能叫、多快），不推送
+  python radar.py --dry-run --no-video   # 試跑但不呼叫 Gemini（不花影片額度）
+  python radar.py --video-test <YouTube網址>  # 只對一支影片做深度摘要並印出，不推送
 """
 import argparse
 import html
@@ -441,6 +444,8 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--dry-run", action="store_true", help="只印出會送的內容，不真的發")
     ap.add_argument("--probe-models", action="store_true", help="只實測候選摘要模型，不抓不推")
+    ap.add_argument("--no-video", action="store_true", help="不做影片深度摘要（不花 Gemini 額度）")
+    ap.add_argument("--video-test", metavar="URL", help="只對一支 YouTube 影片做深度摘要並印出")
     args = ap.parse_args()
 
     n_env = load_dotenv()
@@ -448,6 +453,15 @@ def main():
         log(f"已從 .env 載入 {n_env} 個設定")
     if args.probe_models:
         return probe_models()
+    if args.video_test:
+        from video_digest import digest_videos
+        if not os.environ.get("GEMINI_API_KEY"):
+            log("✘ 缺少 GEMINI_API_KEY（放進 .env 或環境變數）")
+            return 2
+        res = digest_videos([{"title": "（測試）", "link": args.video_test}])
+        for d in res or []:
+            print(d["digest"])
+        return 0 if res else 1
 
     window = int(os.environ.get("WINDOW_HOURS") or 24)
     max_per = int(os.environ.get("MAX_PER_DOMAIN") or 12)
@@ -478,6 +492,15 @@ def main():
                 it["display_summary"] = (s[:120].rstrip() + "…") if len(s) > 120 else s
         stat = (0, n_items) if os.environ.get("LLM_API_KEY") else None
     messages = build_messages(data, window, summary_note(stat))
+
+    if not args.no_video:                    # 影片深度摘要也是加分項：失敗不擋推送
+        try:
+            from video_digest import digest_videos, build_digest_messages
+            digests = digest_videos([it for (its, _n) in data.values() for it in its])
+            if digests:
+                messages += build_digest_messages(digests)
+        except Exception as e:
+            log(f"  ! 影片深度摘要發生未預期錯誤，略過：{e!r}")
 
     if args.dry_run:
         import json
