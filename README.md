@@ -3,9 +3,9 @@
 每天固定時間抓過去 24 小時的**資安／AI／GPU**最新技術資訊，依領域分類後推到你的 **Discord** 頻道。
 
 - **分類零 LLM**：分類用「來源即領域」＋關鍵字標籤，不需要模型。
-- **AI 技術摘要（選用）**：設了 `LLM_API_KEY` 就用 LLM 幫每則寫一句繁體中文技術摘要，讓人不用點進去也知道在講什麼；沒設就自動退回顯示 RSS 原生描述。預設走 **NVIDIA NIM**（OpenAI 相容、免費額度每月 1,000 credits，這工具一天只用 1 次呼叫、月用量約 30）；換 Groq／Gemini 相容端點／地端模型只要改 `LLM_BASE_URL`、`LLM_MODEL`，程式不用動。
+- **AI 技術摘要（選用）**：設了 `LLM_API_KEY` 就用 LLM 幫每則寫一句繁體中文技術摘要，讓人不用點進去也知道在講什麼；沒設就自動退回顯示 RSS 原生描述。預設走 **NVIDIA NIM** 的 `nvidia/nemotron-3.5-bolt-e4b`，叫不到時自動換 `minimaxai/minimax-m3.1-flash`（OpenAI 相容、免費額度每月 1,000 credits，這工具一天只用 1 次呼叫、月用量約 30）；換 Groq／Gemini 相容端點／地端模型只要改 `LLM_BASE_URL`、`LLM_MODEL`，程式不用動。
 - **機器關著也跑**：排程跑在 GitHub Actions。冷卻期天然零成本——只有排程那一刻執行，其他時間什麼都不跑。
-- **金鑰安全**：Discord webhook 放 GitHub Secrets，不進程式碼、不進任何 prompt。
+- **金鑰安全**：Discord webhook 與 API key 不進程式碼、不進任何 prompt：GitHub 端放 GitHub Secrets，樹莓派端放 `.env`（`chmod 600`，已在 `.gitignore`）。
 
 ## 影片深度摘要（選用，Gemini）
 
@@ -112,7 +112,7 @@ LLM_TIMEOUT=120
 RADAR_LABEL=Pi · 地端 qwen2.5
 ```
 
-這樣頻道 A（NIM llama-3.1-8b）和頻道 B（地端模型）每天並排出現，可直接比較摘要品質。地端主機沒開或太慢時，一樣會退回 RSS 描述，不影響推送。
+這樣頻道 A（NIM nemotron-3.5-bolt-e4b）和頻道 B（地端模型）每天並排出現，可直接比較摘要品質。地端主機沒開或太慢時，一樣會退回 RSS 描述，不影響推送。
 
 ## 第二個推送目標（Openclaw／地端）
 
